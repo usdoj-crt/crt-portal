@@ -69,8 +69,8 @@
     "uswds-gulp": "github:uswds/uswds-gulp"
   },
   "devDependencies": {
-    "pa11y": "8.0.0",
-    "pa11y-ci": "4.1.1",
+    "pa11y": "10.0.0",
+    "pa11y-ci": "5.0.0",
     "prettier": "1.18.2"
   }
 }
