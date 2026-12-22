@@ -416,7 +416,7 @@ def get_group_view_data(request, requested_reports, query_filters, grouping, gro
 
 
 def get_view_data(request, report_query, query_filters, disposition_status=None):
-    requested_reports = report_query.annotate(email_count=F('email_report_count__email_count'))
+    requested_reports = report_query.annotate(email_count=F('email_report_count__email_count')).prefetch_related('protected_class')
 
     # Sort data based on request from params, default to `created_date` of complaint
     per_page = request.GET.get('per_page', request.COOKIES.get('complaint_view_per_page', 15))
@@ -491,14 +491,22 @@ def get_filter_args(query_filters):
 
 def get_report_data(requested_reports, report_url_args, paginated_offset):
     data = []
+    # Bulk-look up the repeat-writer email count for this page of reports in one query
+    # (the `email_report_count` view) instead of one query per row.
+    report_pks = [r.pk for r in requested_reports]
+    email_count_rows = list(
+        EmailReportCount.objects.filter(report_id__in=report_pks).values('report_id', 'email_count')
+    )
+    email_count_map = {row['report_id']: row['email_count'] for row in email_count_rows}
     for index, report in enumerate(requested_reports):
+        # `list()` consumes the prefetch set so the N+1 query per row is avoided.
         p_class_list = format_protected_class(
-            report.protected_class.all().order_by('form_order'),
+            list(report.protected_class.all().order_by('form_order')),
             report.other_class,
         )
         # If a user has an email, it is looked up in the table to see if they are a repeat writer and add the count to the report.
         if report.contact_email:
-            report.related_reports_count = _related_reports_count(report)
+            report.related_reports_count = email_count_map.get(report.pk, 1)
         if report.other_class:
             p_class_list.append(report.other_class)
         if len(p_class_list) > 3:
@@ -1200,9 +1208,12 @@ class ShowView(LoginRequiredMixin, PortalAccessRequiredMixin, View):
             return redirect(f'/form/disposition/batch/{batch.batch_id}')
 
         report = get_object_or_404(Report.objects.prefetch_related('attachments'), pk=id)
-        # If a user has an email, it is looked up in the table to see if they are a repeat writer and add the count to the report.
+        # If a user has an email, look up the repeat-writer email count directly
+        # from the `email_report_count` view (always fresh) instead of the stale
+        # `repeat_writer_view` materialized view.
         if report.contact_email:
-            report.related_reports_count = _related_reports_count(report)
+            email_count = EmailReportCount.objects.filter(report_id=report.pk).values_list('email_count', flat=True).first()
+            report.related_reports_count = email_count if email_count is not None else 1
         output = serialize_data(report, request, id)
         if not report.viewed:
             mark_report_as_viewed(report, request.user)
